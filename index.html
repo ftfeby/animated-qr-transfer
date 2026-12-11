@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fafaf8">
+<title>Animated QR Transfer (offline)</title>
+<style>
+:root{--bg:#fafaf8;--fg:#1d1d1b;--mut:#6b6b66;--card:#fff;--bd:#d9d9d3;--ac:#2f5fd0;--acfg:#fff;--ok:#1d7a46;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141413;--fg:#ecece8;--mut:#a3a39c;--card:#1e1e1c;--bd:#38382f;--ac:#7aa2ff;--acfg:#10131c;--ok:#5fd18d}}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.4rem;margin:0 0 4px}p.s{color:var(--mut);margin:0 0 16px}
+.tabs{display:flex;gap:8px;margin-bottom:16px}
+button,input[type=file]{font:inherit}
+.tab{flex:1;padding:10px;border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:10px;cursor:pointer}
+.tab[aria-selected="true"]{background:var(--ac);color:var(--acfg);border-color:var(--ac)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin-bottom:14px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:10px 0}
+label{color:var(--mut);font-size:.9rem}
+select{padding:6px 8px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--fg)}
+.btn{padding:9px 16px;border-radius:10px;border:1px solid var(--ac);background:var(--ac);color:var(--acfg);cursor:pointer;text-decoration:none}
+.btn.sec{background:transparent;color:var(--fg);border-color:var(--bd)}
+.stage{background:#fff;border-radius:12px;padding:8px;display:flex;justify-content:center}
+canvas#qr{width:100%;max-width:480px;height:auto;image-rendering:pixelated;background:#fff}
+video{width:100%;max-height:340px;border-radius:12px;background:#000;object-fit:cover}
+.bar{height:10px;background:var(--bd);border-radius:6px;overflow:hidden}.bar>i{display:block;height:100%;width:0;background:var(--ac)}
+.m{color:var(--mut);font-size:.9rem;margin-top:8px;overflow-wrap:anywhere}
+.ok{color:var(--ok);font-weight:600}.hide{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Animated QR Transfer <small style="font-weight:400;color:var(--mut)">offline</small></h1>
+<p class="s">Works with no internet. Save <code>index.html</code> and <code>qrcode.js</code> together on both devices and open the page. Nothing is uploaded anywhere.</p>
+<div class="tabs" role="tablist">
+<button class="tab" role="tab" id="t1" aria-selected="true" aria-controls="send">Send</button>
+<button class="tab" role="tab" id="t2" aria-selected="false" aria-controls="recv">Receive</button>
+</div>
+
+<section id="send" class="card" role="tabpanel" aria-labelledby="t1">
+<input type="file" id="file" aria-label="Choose file to send">
+<div class="row">
+<label>Bytes per frame <select id="size"><option value="250">250 (easiest to scan)</option><option value="400" selected>400</option><option value="600">600</option></select></label>
+<label>Frames/sec <select id="fps"><option>2</option><option>3</option><option selected>5</option><option>8</option></select></label>
+</div>
+<div class="stage"><canvas id="qr" width="10" height="10" aria-label="Current QR frame"></canvas></div>
+<div class="m" id="sinfo" aria-live="polite">Choose a file to begin.</div>
+<div class="row"><button class="btn" id="pp" type="button">Pause</button><button class="btn sec" id="rs" type="button">Restart</button></div>
+</section>
+
+<section id="recv" class="card hide" role="tabpanel" aria-labelledby="t2">
+<video id="vid" playsinline muted></video>
+<div class="row"><button class="btn" id="cam" type="button">Start camera</button><button class="btn sec" id="rst" type="button">Reset</button></div>
+<div class="bar" aria-hidden="true"><i id="pb"></i></div>
+<div class="m" id="rinfo" aria-live="polite">Point the camera at the animated code on the sending device. Hold steady; frames can arrive in any order and the loop repeats until all are captured.</div>
+<div class="row"><a class="btn hide" id="dl" download>Download file</a></div>
+</section>
+<p class="m">Tip: on the sender, raise screen brightness, keep the code large, and lower bytes per frame if scanning is unreliable. Receiving needs a browser with the built-in BarcodeDetector (Chrome or Edge on Android or desktop) and camera permission.</p>
+</main>
+<script src="qrcode.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const gz=async b=>new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+const gunz=async b=>new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+const b64=u=>{let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s)};
+const unb64=s=>{const b=atob(s),u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u};
+
+function tab(n){
+ $('#send').classList.toggle('hide',n!==1);
+ $('#recv').classList.toggle('hide',n!==2);
+ $('#t1').setAttribute('aria-selected',n===1);
+ $('#t2').setAttribute('aria-selected',n===2);
+ if(n===1)stopCam();
+}
+$('#t1').onclick=()=>tab(1);
+$('#t2').onclick=()=>tab(2);
+
+let frames=[],idx=0,timer=null,paused=false,fileObj=null;
+function draw(text){
+ const q=qrcode(0,'L');q.addData(text,'Byte');q.make();
+ const m=q.getModuleCount(),s=Math.max(4,Math.floor(560/(m+8))),z=(m+8)*s,c=$('#qr');
+ c.width=c.height=z;
+ const x=c.getContext('2d');
+ x.fillStyle='#fff';x.fillRect(0,0,z,z);x.fillStyle='#000';
+ for(let r=0;r<m;r++)for(let k=0;k<m;k++)if(q.isDark(r,k))x.fillRect((k+4)*s,(r+4)*s,s,s);
+}
+async function build(){
+ if(!fileObj)return;
+ let raw=new Uint8Array(await fileObj.arrayBuffer()),compressed=0;
+ try{const packed=await gz(raw);if(packed.length<raw.length){raw=packed;compressed=1}}catch(e){}
+ const size=+$('#size').value,n=Math.max(1,Math.ceil(raw.length/size)),sid=Math.random().toString(36).slice(2,7);
+ frames=[];
+ for(let i=0;i<n;i++)frames.push(`PFQ1.${sid}.${i}.${n}.${compressed}.`+b64(raw.subarray(i*size,(i+1)*size)));
+ idx=0;paused=false;$('#pp').textContent='Pause';
+ $('#sinfo').textContent=`${n} frames, ${raw.length.toLocaleString()} bytes${compressed?' (compressed)':''}. One loop takes about ${Math.ceil(n/+$('#fps').value)} s.`;
+ play();
+}
+function play(){
+ clearInterval(timer);if(!frames.length)return;
+ const tick=()=>{if(paused)return;draw(frames[idx]);$('#sinfo').dataset.f=idx;idx=(idx+1)%frames.length;
+  const n=frames.length;$('#sinfo').textContent=`Frame ${idx||n} of ${n}`};
+ tick();timer=setInterval(tick,1000/+$('#fps').value);
+}
+$('#file').onchange=e=>{fileObj=e.target.files[0]||null;build()};
+$('#size').onchange=build;
+$('#fps').onchange=play;
+$('#pp').onclick=()=>{paused=!paused;$('#pp').textContent=paused?'Resume':'Pause'};
+$('#rs').onclick=()=>{idx=0;paused=false;$('#pp').textContent='Pause';play()};
+
+let stream=null,det=null,st=null,done=false;
+function reset(){
+ st=null;done=false;$('#pb').style.width='0';$('#dl').classList.add('hide');
+ $('#rinfo').textContent='Waiting for frames…';
+}
+function stopCam(){
+ if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+ $('#vid').srcObject=null;
+}
+$('#rst').onclick=reset;
+$('#cam').onclick=async()=>{
+ if(!('BarcodeDetector' in window)){$('#rinfo').textContent='This browser has no built-in QR detector. Use Chrome or Edge on Android or desktop to receive.';return}
+ if(!navigator.mediaDevices?.getUserMedia){$('#rinfo').textContent='Camera access is unavailable. Open this page over HTTPS or from localhost.';return}
+ det=new BarcodeDetector({formats:['qr_code']});
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+  const v=$('#vid');v.srcObject=stream;await v.play();reset();scan();
+ }catch(e){stopCam();$('#rinfo').textContent='Camera unavailable or permission denied. Allow camera access and try again.'}
+};
+async function scan(){
+ if(!stream)return;
+ const v=$('#vid');
+ if(!done&&det&&v.readyState>=2&&v.videoWidth){
+  try{const results=await det.detect(v);for(const b of results)if(b.rawValue)take(b.rawValue)}catch(e){}
+ }
+ if(stream)setTimeout(scan,60);
+}
+async function take(text){
+ const p=text.split('.');
+ if(p.length!==6||p[0]!=='PFQ1')return;
+ const sid=p[1],i=Number(p[2]),n=Number(p[3]),compressed=Number(p[4]);
+ if(!sid||!Number.isInteger(i)||!Number.isInteger(n)||n<1||n>100000||i<0||i>=n||(compressed!==0&&compressed!==1))return;
+ if(!st||st.sid!==sid)st={sid,n,compressed,parts:new Array(n),have:0};
+ if(st.n!==n||st.compressed!==compressed||st.parts[i])return;
+ try{st.parts[i]=unb64(p[5])}catch(e){return}
+ st.have++;
+ $('#pb').style.width=(100*st.have/n)+'%';
+ const miss=[];for(let k=0;k<n&&miss.length<8;k++)if(!st.parts[k])miss.push(k+1);
+ $('#rinfo').textContent=`Captured ${st.have} of ${n}.`+(miss.length?` Still missing: ${miss.join(', ')}${st.n-st.have>8?'…':''}`:'');
+ if(st.have===n)finish();
+}
+async function finish(){
+ done=true;let total=0;st.parts.forEach(a=>total+=a.length);
+ let data=new Uint8Array(total),offset=0;
+ st.parts.forEach(a=>{data.set(a,offset);offset+=a.length});
+ try{if(st.compressed)data=await gunz(data)}catch(e){$('#rinfo').textContent='Decompression failed. Reset and try again.';return}
+ const isZip=data[0]===0x50&&data[1]===0x4b,name='received-'+st.sid+(isZip?'.zip':'.bin');
+ const a=$('#dl');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.textContent='Download '+name;a.classList.remove('hide');
+ $('#rinfo').innerHTML='<span class="ok">All frames received.</span> '+data.length.toLocaleString()+' bytes.';
+}
+</script>
+</body>
+</html>
